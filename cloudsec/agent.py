@@ -80,8 +80,12 @@ def action_calls(message):
 
 def route_tools(state: CaseState) -> str:
     """After the assistant: write the report, ask a person, or run the tools."""
-    # TODO 1.1: notebook 1
-    raise NotImplementedError("TODO 1.1 (notebook 1)")
+    last = state["messages"][-1]
+    if not last.tool_calls:
+        return "write_report"
+    if action_calls(last):
+        return "human_review"
+    return "tools"
 
 
 def proposed(call):
@@ -96,8 +100,27 @@ def not_run(message, reason):
 
 def human_review(state: CaseState) -> Command[Literal["tools", "assistant"]]:
     """Stop and ask a person about the actions the agent wants to take."""
-    # TODO 1.1: notebook 1
-    raise NotImplementedError("TODO 1.1 (notebook 1)")
+    last = state["messages"][-1]
+    pending = [proposed(call) for call in action_calls(last)]
+
+    response = interrupt({"kind": "action", "actions": pending})
+
+    record = {
+        "actions": pending,
+        "approved": response["approved"],
+        "reason": response.get("reason", ""),
+    }
+
+    if record["approved"]:
+        return Command(goto="tools", update={"reviews": [record]})
+
+    return Command(
+        goto="assistant",
+        update={
+            "reviews": [record],
+            "messages": not_run(last, record["reason"]),
+        },
+    )
 
 
 def write_report(state: CaseState) -> dict:
@@ -114,8 +137,32 @@ def write_report(state: CaseState) -> dict:
 def confirm_report(state: CaseState, config: RunnableConfig, store: BaseStore) -> Command[Literal["assistant", "__end__"]]:
     """Stop and ask a person whether the report and the reply are right. If they are, send the reply
     and save the case, with the person's corrections. If not, the agent looks again."""
-    # TODO 2.2: notebook 2
-    raise NotImplementedError("TODO 2.2 (notebook 2)")
+    verdict = interrupt({"kind": "report", "report": state["report"]})
+
+    entry = {
+        "actions": [],
+        "approved": verdict["approved"],
+        "reason": verdict.get("reason", ""),
+        "report": True,
+    }
+
+    if entry["approved"]:
+        notes = [r["reason"] for r in state.get("reviews", []) if not r["approved"]]
+        cid = config["configurable"]["case_id"]
+        cloud.send_reply(cid, state["report"]["reply"])
+        save_case(store, {**state["report"], "corrections": " ".join(notes) or "none"})
+        return Command(goto=END, update={"reviews": [entry]})
+
+    return Command(
+        goto="assistant",
+        update={
+            "reviews": [entry],
+            "messages": [HumanMessage(
+                content=f"The reviewer did not approve the report. Their reason: {entry['reason']} "
+                        "Please look at the case again."
+            )],
+        },
+    )
 
 
 def build_agent(checkpointer, store, use_memory=True):
